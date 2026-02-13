@@ -1,0 +1,1460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E92 M3 Alignment & Suspension Tool</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Custom range slider styling */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      border-radius: 4px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: white;
+      cursor: pointer;
+      border: 2px solid #374151;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: white;
+      cursor: pointer;
+      border: 2px solid #374151;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+    }
+    /* Hide scrollbar on tab bar */
+    .hide-scrollbar::-webkit-scrollbar { display: none; }
+    .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-gray-950">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo, useCallback } = React;
+
+    // ─── E92 M3 ALIGNMENT KNOWLEDGE BASE ────────────────────────────────────────
+    const CAR_CONFIG = {
+      chassis: "BMW E92 M3 (2011 Competition)",
+      suspension: "Öhlins Dedicated Track (Vorshlag spec)",
+      springs: { front: 120, rear: 180, unit: "N/mm" },
+      tires: "Nitto NT01 275/35/18 square",
+      wheels: "18×10.5 ET22",
+      brakes: "Alcon CR6420 BBK (front) / OEM (rear)",
+      pads: "PFC 331 (front) / PFC 332 (rear)",
+      transmission: "DCT",
+      mileage: "72,000 mi",
+    };
+
+    const TRACK_PROFILES = {
+      vir_full: {
+        name: "VIR Full Course",
+        characteristics: "High-speed sweepers, heavy braking zones, elevation changes",
+        camberBias: "neutral",
+        toeBias: "stability",
+        notes: "Oak Tree and the Climbing Esses demand rear stability. The uphill esses load the front heavily — maximize dynamic camber gain via caster.",
+      },
+      vir_north: {
+        name: "VIR North Course",
+        characteristics: "Tighter, more technical, less high-speed",
+        camberBias: "aggressive_front",
+        toeBias: "rotation",
+        notes: "Tighter corners reward more front camber and a touch more toe-out for rotation.",
+      },
+      vir_south: {
+        name: "VIR South Course",
+        characteristics: "Flowing, faster sections",
+        camberBias: "neutral",
+        toeBias: "stability",
+        notes: "Similar to full course philosophy — prioritize stability through sweepers.",
+      },
+      generic_track: {
+        name: "Generic Track Day",
+        characteristics: "Balanced setup for unknown or mixed layouts",
+        camberBias: "neutral",
+        toeBias: "neutral",
+        notes: "Conservative baseline. Adjust on-site based on tire temps.",
+      },
+    };
+
+    const ALIGNMENT_BASELINES = {
+      conservative: {
+        label: "Conservative Track",
+        front: { camber: -2.8, toe: -0.03, caster: 6.2 },
+        rear: { camber: -1.8, toe: 0.08 },
+      },
+      moderate: {
+        label: "Moderate Track (Recommended)",
+        front: { camber: -3.3, toe: -0.06, caster: 6.8 },
+        rear: { camber: -2.2, toe: 0.12 },
+      },
+      aggressive: {
+        label: "Aggressive Track",
+        front: { camber: -3.6, toe: -0.10, caster: 7.2 },
+        rear: { camber: -2.5, toe: 0.15 },
+      },
+    };
+
+    const SPEC_RANGES = {
+      front: {
+        camber: { min: -4.0, max: -1.5, step: 0.1, unit: "°" },
+        toe: { min: -0.20, max: 0.10, step: 0.01, unit: "°" },
+        caster: { min: 5.0, max: 8.0, step: 0.1, unit: "°" },
+      },
+      rear: {
+        camber: { min: -3.5, max: -0.5, step: 0.1, unit: "°" },
+        toe: { min: -0.05, max: 0.25, step: 0.01, unit: "°" },
+      },
+    };
+
+    // ─── ÖHLINS DT DAMPER KNOWLEDGE BASE ────────────────────────────────────────
+    const DAMPER_PRESETS = {
+      baseline: {
+        label: "Vorshlag Baseline",
+        desc: "Vorshlag's recommended starting point for the DT kit with these spring rates.",
+        front: 10,
+        rear: 10,
+      },
+      comfort_track: {
+        label: "Comfort Track",
+        desc: "Softer overall for bumpy surfaces, new drivers, or first sessions of the day.",
+        front: 14,
+        rear: 14,
+      },
+      aggressive_track: {
+        label: "Aggressive Track",
+        desc: "Firm setup for smooth surfaces and experienced drivers pushing hard.",
+        front: 5,
+        rear: 6,
+      },
+      vir_tuned: {
+        label: "VIR Tuned",
+        desc: "Adjusted for VIR's elevation changes and aggressive curbing. Slightly softer rear for compliance.",
+        front: 8,
+        rear: 10,
+      },
+    };
+
+    // ─── DAMPER ANALYSIS ENGINE ─────────────────────────────────────────────────
+    function analyzeDampers(dampers, front, rear, track) {
+      const { frontClick, rearClick } = dampers;
+      const fc = parseFloat(front.camber) || 0;
+      const ft = parseFloat(front.toe) || 0;
+      const fca = parseFloat(front.caster) || 0;
+      const rc = parseFloat(rear.camber) || 0;
+      const rt = parseFloat(rear.toe) || 0;
+      const profile = TRACK_PROFILES[track];
+      const sections = [];
+
+      const classify = (click) => click <= 4 ? "very stiff" : click <= 8 ? "stiff" : click <= 13 ? "moderate" : click <= 17 ? "soft" : "very soft";
+      const fClass = classify(frontClick);
+      const rClass = classify(rearClick);
+
+      const split = rearClick - frontClick;
+      const frontStiffness = 21 - frontClick;
+      const rearStiffness = 21 - rearClick;
+      const avgClick = (frontClick + rearClick) / 2;
+
+      // ── 1. DAMPING SPLIT / BALANCE ──
+      let splitText;
+      if (split > 3) {
+        splitText = `Front damping (click ${frontClick}, ${fClass}) is significantly firmer than rear (click ${rearClick}, ${rClass}) — a ${Math.abs(split)}-click split. On the Öhlins DT, the single adjuster controls both compression and rebound proportionally, so a stiffer front means the front axle resists both dive and body roll more aggressively than the rear. `;
+        splitText += `This creates an understeer-promoting dynamic platform. Under braking, the front resists dive while the softer rear rises more readily, keeping weight biased forward longer. In corner entry, the front is slower to compress into roll, so the outside front tire loads up gradually while the softer rear allows the rear to rotate underneath the car. `;
+        if (Math.abs(fc) > Math.abs(rc) + 0.8) {
+          splitText += `Your aggressive front camber split (${Math.abs(fc).toFixed(1)}° front vs ${Math.abs(rc).toFixed(1)}° rear) wants to give the front more grip, but the stiffer front damping is fighting that by resisting weight transfer to the front contact patch. You may feel like the alignment says "rotate" but the car doesn't — the front has camber but doesn't get loaded fast enough. Softening the front 1–2 clicks or stiffening the rear would let the alignment's character come through more clearly.`;
+        } else {
+          splitText += `With your camber split of ${Math.abs(fc).toFixed(1)}° / ${Math.abs(rc).toFixed(1)}°, this firmer front provides stable, predictable handling. The car will feel planted on entry and push slightly before rotating — a safe, forgiving balance for building speed progressively.`;
+        }
+      } else if (split < -3) {
+        splitText = `Rear damping (click ${rearClick}, ${rClass}) is significantly firmer than front (click ${frontClick}, ${fClass}) — a ${Math.abs(split)}-click split. The stiffer rear resists compression and extension more than the front, which promotes oversteer. `;
+        splitText += `Under braking, the softer front dives more while the stiff rear stays high — weight shifts forward aggressively, unloading the rear. In corners, the stiffer rear limits rear body roll, keeping the rear axle flatter while the front compresses more into the outside tire. This loads the front quickly and keeps the rear light — good for rotation, but the rear can feel nervous. `;
+        splitText += `With your 180 N/mm rear springs (already 50% stiffer than fronts), this damper split amplifies the rear's stiffness further. `;
+        if (rt < 0.10) {
+          splitText += `Your rear toe-in of only +${rt.toFixed(2)}° doesn't provide much self-stabilization — combined with this stiff rear damping, the rear may step out under hard braking or quick transitions. If the car feels nervous, soften the rear 2–3 clicks before changing alignment.`;
+        } else {
+          splitText += `Your rear toe-in of +${rt.toFixed(2)}° helps stabilize the rear, partially offsetting the oversteer tendency from the damper split. This is an aggressive but workable combination for a driver comfortable managing rotation with throttle.`;
+        }
+      } else {
+        splitText = `Damping is well-matched front to rear (front click ${frontClick}, ${fClass} / rear click ${rearClick}, ${rClass}) with only a ${Math.abs(split)}-click split. This creates a neutral damper platform — neither axle dominates the car's transient behavior. `;
+        splitText += `With the Öhlins DT single-adjuster design, matched front/rear clicks mean both compression and rebound rates are proportionally similar across both axles. The car's handling balance in transitions (braking, turn-in, exit) will be driven primarily by your alignment geometry and spring rates rather than damper bias. `;
+        splitText += `Your 120/180 N/mm spring split means the rear is mechanically stiffer regardless of damper setting — matched damping lets the spring rates define the car's roll balance while the dampers control how quickly the car responds. This is a clean, readable baseline: if you need more rotation, you can add it through alignment changes and know it will show up predictably in the car's behavior.`;
+      }
+
+      sections.push({
+        title: "Front / Rear Damping Balance",
+        icon: "compression",
+        rating: Math.abs(split) <= 3 ? "balanced" : split > 3 ? "front-stiff" : "rear-stiff",
+        ratingLabel: Math.abs(split) <= 3 ? "Balanced — neutral platform" : split > 3 ? "Front-stiff (understeer tendency)" : "Rear-stiff (oversteer tendency)",
+        ratingColor: Math.abs(split) <= 3 ? "text-emerald-400" : "text-amber-400",
+        text: splitText,
+      });
+
+      // ── 2. OVERALL STIFFNESS ──
+      let stiffText;
+      if (avgClick <= 6) {
+        stiffText = `Both axles are running firm damping (front click ${frontClick}, rear click ${rearClick}, averaging ${avgClick.toFixed(0)}). The Öhlins DT in this range provides aggressive control over body movement — both compression (resistance to bumps, braking dive, and roll) and rebound (resistance to extension after bumps, squat recovery) are high. `;
+        stiffText += `The car will feel very connected and responsive to every input. Weight transfers happen instantly — when you brake, the pitch stabilizes quickly; when you turn in, the car rolls into its set and stays there. There's virtually no body float or secondary movement. `;
+        stiffText += `With your 120/180 N/mm springs, this firm damping means the suspension is working in a very narrow window of travel. The car will feel like it's on rails on smooth surfaces, but over bumps, curbs, or VIR's elevation changes, the tires can unload momentarily as the damper doesn't allow the suspension to absorb the input quickly enough. This demands precise, smooth driving — the car won't forgive rough inputs or aggressive curb use.`;
+      } else if (avgClick <= 12) {
+        stiffText = `Overall damping is in a moderate, workable range (front click ${frontClick}, rear click ${rearClick}, averaging ${avgClick.toFixed(0)}). The Öhlins DT in this zone provides a controlled, progressive feel — the dampers manage both compression and rebound without being overbearing. `;
+        stiffText += `The car will feel responsive to weight transfer but with enough compliance to handle surface imperfections. Transitions between braking, turning, and acceleration are smooth and progressive — you can feel the weight moving through each phase of the corner without abrupt changes. `;
+        stiffText += `This range works well with your 120/180 N/mm springs on VIR's surface. The dampers let the springs do their job absorbing initial impacts while controlling the rate of body movement. The car is forgiving enough for occasional curb use but firm enough to respond immediately to your inputs. This is the sweet spot for most track days at an upper-intermediate pace — it rewards good technique without punishing small mistakes.`;
+      } else {
+        stiffText = `Both axles are running soft damping (front click ${frontClick}, rear click ${rearClick}, averaging ${avgClick.toFixed(0)}). The Öhlins DT in this range allows the suspension to move freely — both compression and rebound rates are low, so the springs dominate the car's behavior. `;
+        stiffText += `The car will have noticeable body movement: it will dive under braking, pitch back under acceleration, and roll more in corners. After hitting a bump, the car will oscillate for a cycle or two before settling. This makes the car very forgiving over bumps and curbs, but the tradeoff is response time — there's a perceptible delay between your input and the car's reaction. `;
+        stiffText += `With your 120/180 N/mm springs, the dampers aren't controlling the springs well at these settings — the springs want to move the car quickly but the dampers aren't providing enough resistance to manage the rate of change. For a dedicated track setup, you're leaving speed on the table. Consider stiffening both axles 3–4 clicks toward the moderate range — the car will feel much more connected without becoming harsh.`;
+      }
+
+      sections.push({
+        title: "Overall Stiffness Level",
+        icon: "rebound",
+        rating: avgClick <= 6 ? "firm" : avgClick <= 12 ? "moderate" : "soft",
+        ratingLabel: avgClick <= 6 ? "Firm — precise but unforgiving" : avgClick <= 12 ? "Moderate — responsive with compliance" : "Soft — forgiving but slow to settle",
+        ratingColor: avgClick <= 6 ? "text-amber-400" : avgClick <= 12 ? "text-emerald-400" : "text-amber-400",
+        text: stiffText,
+      });
+
+      // ── 3. TURN-IN + DAMPERS ──
+      let turnInText;
+      const stiffnessBias = frontStiffness - rearStiffness;
+
+      if (stiffnessBias > 3) {
+        turnInText = `The stiffer front damping (click ${frontClick} vs rear ${rearClick}) means the front axle responds faster to steering input and limits initial body roll on the loaded side. When you turn in, the outside front tire loads quickly because the damper resists roll, pressing the tire into the surface. `;
+        if (ft < -0.04) {
+          turnInText += `Combined with your front toe-out of ${Math.abs(ft).toFixed(2)}° and ${fca}° caster, you'll feel very sharp, immediate turn-in. The stiff front damper translates the steering angle into lateral force with minimal delay, and the toe-out pre-angles the inside tire into the corner. This is great for tight corners but can feel twitchy at high speed — if the car darts when you begin turning at VIR's faster entries, softening the front by 1–2 clicks smooths the initial response without losing much mid-corner precision.`;
+        } else {
+          turnInText += `Your front toe of ${ft.toFixed(2)}° is relatively neutral, so the stiff front damper is the primary source of your turn-in sharpness. This is a clean pairing: you get responsive turn-in from the damper without the darty straight-line behavior that aggressive toe-out would create. The car will feel decisive when you point it into a corner but composed on the straights.`;
+        }
+      } else if (stiffnessBias < -3) {
+        turnInText = `The softer front damping (click ${frontClick} vs rear ${rearClick}) means the front end compresses more on turn-in, loading the outside front tire progressively. The car builds grip gradually as you add steering lock — the turn-in feels smooth and progressive rather than snappy. `;
+        turnInText += `This pairs well with trail braking: as you brake into a corner, the softer front dives more, adding front contact patch loading mechanically. With your ${Math.abs(fc).toFixed(1)}° front camber, this progressive compression gives the tire time to work through its optimal slip angle range. The tradeoff is that initial response may feel slightly lazy compared to a firmer front — you'll need to anticipate turn-in a beat earlier and be more deliberate with your steering input.`;
+      } else {
+        turnInText = `Damper stiffness is well-matched front and rear (click ${frontClick} / ${rearClick}), so both axles respond to weight transfer at similar rates. Turn-in character will be determined primarily by your alignment — specifically your front toe of ${ft.toFixed(2)}° and ${fca}° caster — rather than by a damper-induced bias. `;
+        turnInText += `This is a clean, predictable foundation: ${ft < -0.04 ? "your toe-out gives a crisp initial turn-in" : ft < 0 ? "you'll get moderately responsive turn-in from the slight toe-out" : "turn-in will feel neutral and progressive"}, and the dampers won't mask or amplify it. This makes the car easy to read — if you want more or less initial response, changes to front toe or caster will show up clearly because the dampers aren't introducing their own character.`;
+      }
+
+      sections.push({
+        title: "Turn-In Character",
+        icon: "turnin",
+        rating: Math.abs(stiffnessBias) <= 3 ? "neutral" : stiffnessBias > 3 ? "sharp" : "progressive",
+        ratingLabel: Math.abs(stiffnessBias) <= 3 ? "Neutral — alignment-driven" : stiffnessBias > 3 ? "Sharp and immediate" : "Progressive and smooth",
+        ratingColor: Math.abs(stiffnessBias) <= 3 ? "text-emerald-400" : "text-blue-400",
+        text: turnInText,
+      });
+
+      // ── 4. CURB / BUMP HANDLING ──
+      let curbText;
+      if (avgClick <= 6) {
+        curbText = `At an average of click ${avgClick.toFixed(0)}, both axles are quite firm. Over curbs and bumps, the car will be reactive — the Öhlins DT's single adjuster tightens both compression and rebound together, so the suspension resists both the initial impact (compression) and the recovery (rebound). `;
+        curbText += `At VIR, the Climbing Esses have aggressive curbing on both sides, and the entry to Turn 1 has a bump in the braking zone. At these damping levels, hitting curbs hard will unsettle the car — the suspension bottoms out faster because the damper isn't allowing the spring to absorb the impact progressively. `;
+        curbText += `With 180 N/mm rear springs and firm damping, the rear is especially vulnerable. A bump or curb hit at the rear can cause the tire to skip off the surface momentarily, which with your ${Math.abs(rc).toFixed(1)}° rear camber means you lose contact patch exactly when you need it. Avoid aggressive curb riding at these settings — or soften both axles 2–3 clicks if you need to use the curbs.`;
+      } else if (avgClick <= 13) {
+        curbText = `At an average of click ${avgClick.toFixed(0)}, the Öhlins DT provides a practical balance between compliance and control. The single adjuster at this range allows enough compression travel to absorb initial curb strikes and surface bumps, while providing enough rebound control to prevent the car from bouncing or oscillating afterward. `;
+        curbText += `You can use moderate curbing at VIR — the exit curbs in the Esses, the inside curb at the hairpin, the curbing through the chicane — without the car getting dramatically unsettled. The 120/180 N/mm springs handle the load bearing while the dampers control the rate. `;
+        curbText += `If the front feels more composed over bumps than the rear, that's expected — the 180 N/mm rear springs are inherently more reactive, and the rear of the E92 is lighter, so the same damping click produces a relatively stiffer feel at the rear. If the rear hops over curbs while the front absorbs them, softening the rear by 1–2 clicks compensates for the stiffer spring.`;
+      } else {
+        curbText = `At an average of click ${avgClick.toFixed(0)}, damping is soft. The Öhlins DT allows the suspension to move freely — curbs and bumps are absorbed well because the compression damping doesn't fight the spring's natural travel. However, the low rebound damping means the car bounces back slowly and may oscillate after impacts. `;
+        curbText += `In quick transitions like VIR's Esses, the body may still be recovering from a curb strike or bump when you initiate the next input. This creates a floaty, disconnected feeling that makes it hard to trust the front end. For VIR at your pace, stiffening both axles 2–4 clicks toward the moderate range will dramatically improve the car's settled feel without making it harsh over bumps.`;
+      }
+
+      sections.push({
+        title: "Curb & Bump Handling",
+        icon: "curb",
+        rating: avgClick <= 6 ? "firm" : avgClick <= 13 ? "balanced" : "compliant",
+        ratingLabel: avgClick <= 6 ? "Firm — avoid aggressive curbing" : avgClick <= 13 ? "Good compliance / response balance" : "Compliant — may feel floaty after impacts",
+        ratingColor: avgClick > 6 && avgClick <= 13 ? "text-emerald-400" : "text-amber-400",
+        text: curbText,
+      });
+
+      // ── 5. BRAKING PLATFORM ──
+      let brakeText;
+      if (frontClick <= 8 && rearClick <= 10) {
+        brakeText = `Front damping at click ${frontClick} (${fClass}) resists nose dive under braking, and rear at click ${rearClick} (${rClass}) controls rear rise. Since the Öhlins DT single adjuster controls both compression and rebound together, a firm click means both the front's resistance to diving (compression) and its controlled extension when you release the brake (rebound) are well-managed. `;
+        brakeText += `Under threshold braking with the Alcon CR6420 BBK, the car stays flat — both axles maintain good contact patch and the geometry stays in its designed window. Your ${fca}° caster provides self-centering, and the +${rt.toFixed(2)}° rear toe-in keeps the rear tracking straight as it unloads. `;
+        brakeText += `Trail braking into corners should feel controlled and predictable. The firm front holds its platform as you transition from straight-line braking to combined braking+turning, and the rear stays planted enough to allow progressive rotation through brake release. This gives you a wide, usable trail-braking window — especially valuable at VIR where most corners benefit from deep trail braking.`;
+      } else if (frontClick <= 12 && rearClick <= 14) {
+        brakeText = `Front damping at click ${frontClick} (${fClass}) and rear at click ${rearClick} (${rClass}) provide a reasonable braking platform. The car will have moderate nose dive under heavy braking — enough pitch to feel the weight transfer forward, but not so much that the geometry changes dramatically. `;
+        brakeText += `With ${fca}° caster, moderate dive actually helps slightly — the caster angle steepens as the front compresses, adding dynamic camber gain under braking. Your +${rt.toFixed(2)}° rear toe-in and the moderate rear damping keep the rear settled. `;
+        brakeText += `At VIR's heaviest braking zone (Turn 1 from 140+ mph), you should feel confident but may want to be smooth with trail braking transitions. The brake release needs to be progressive to avoid the front popping up (rebound) and the rear suddenly loading — a sudden release can upset the balance.`;
+      } else {
+        brakeText = `Front damping at click ${frontClick} (${fClass}) and rear at click ${rearClick} (${rClass}) allow significant pitch under braking. With both compression and rebound controlled by the same adjuster, soft settings mean the front dives freely AND rebounds freely when you release the brake — creating a pitch-pitch oscillation that makes it hard to trail brake consistently. `;
+        brakeText += `The rear is similarly soft, which means it rises under braking (losing contact patch) and doesn't control the squat recovery well. With your 180 N/mm rear springs and only +${rt.toFixed(2)}° rear toe-in, the rear can feel unsettled in VIR's long braking zones. `;
+        brakeText += `This is the highest-impact area to stiffen: going 2–4 clicks firmer on the front dramatically reduces brake dive and gives you a more stable platform to trail brake from. Even just stiffening the front alone makes a significant difference in braking confidence.`;
+      }
+
+      sections.push({
+        title: "Braking Platform",
+        icon: "braking",
+        rating: frontClick <= 8 && rearClick <= 10 ? "stable" : frontClick <= 12 && rearClick <= 14 ? "adequate" : "compromised",
+        ratingLabel: frontClick <= 8 && rearClick <= 10 ? "Flat and controlled" : frontClick <= 12 && rearClick <= 14 ? "Moderate pitch — manageable" : "Excessive pitch — stiffen recommended",
+        ratingColor: frontClick <= 8 && rearClick <= 10 ? "text-emerald-400" : frontClick <= 12 && rearClick <= 14 ? "text-blue-400" : "text-red-400",
+        text: brakeText,
+      });
+
+      // ── 6. TRACTION / EXIT ──
+      let exitText;
+      if (rearClick <= 8) {
+        exitText = `Rear damping at click ${rearClick} (${rClass}) is firm, which means both compression and rebound are high. Under acceleration, the firm compression resists squat — weight transfers to the rear quickly but the rear doesn't drop significantly in ride height. This keeps your ${Math.abs(rc).toFixed(1)}° rear camber angle stable and the contact patch consistent as you apply power. `;
+        exitText += `The firm rebound also means that after the initial squat, the rear doesn't bounce back up — it holds its compressed position, maintaining the weight on the rear tires. With the DCT's smooth power delivery, the result is confident, predictable traction. The NT01s get loaded quickly and stay loaded through the exit phase. `;
+        exitText += `The rear toe-in of +${rt.toFixed(2)}° keeps both rear tires working in the same direction under this firm damping, providing stable, straight-ahead traction without the rear wanting to step sideways.`;
+      } else if (rearClick <= 13) {
+        exitText = `Rear damping at click ${rearClick} (${rClass}) allows moderate squat under acceleration. The single adjuster at this level lets the rear compress progressively as you apply power, transferring weight to the rear tires gradually. The DCT's smooth torque delivery pairs well with this — there's no abrupt weight dump onto the rears. `;
+        exitText += `As the rear compresses, camber angle shifts slightly more negative (maybe 0.1–0.2° change from ${Math.abs(rc).toFixed(1)}°). This is within the NT01's working window and shouldn't affect traction meaningfully. The moderate rebound means the car recovers smoothly when you lift off the gas — no sudden jacking or unloading of the rear. `;
+        exitText += `This is a well-balanced range for corner exit: responsive enough to feel the weight transfer but progressive enough to manage with throttle modulation.`;
+      } else {
+        exitText = `Rear damping at click ${rearClick} (${rClass}) is soft — under acceleration, the rear compresses significantly as weight transfers rearward. This means the rear ride height drops noticeably and the geometry changes: rear camber goes more negative (effectively ${(Math.abs(rc) + 0.3).toFixed(1)}–${(Math.abs(rc) + 0.5).toFixed(1)}° under hard acceleration), and rear toe shifts slightly. `;
+        exitText += `The soft rebound also means weight transfer to the rear is slow — there's a delay between applying throttle and the rear tires fully loading. At VIR, this is most noticeable exiting the hairpin and the tight left-hander where you want immediate traction from the S65's 414 hp through the DCT. `;
+        exitText += `Stiffening the rear 3–4 clicks would improve exit traction significantly: the rear loads faster and the geometry stays in its designed window, giving the NT01s a consistent contact patch to work with.`;
+      }
+
+      sections.push({
+        title: "Corner Exit Traction",
+        icon: "traction",
+        rating: rearClick <= 8 ? "responsive" : rearClick <= 13 ? "progressive" : "delayed",
+        ratingLabel: rearClick <= 8 ? "Quick loading — strong exit" : rearClick <= 13 ? "Progressive — smooth and controlled" : "Delayed — stiffen recommended",
+        ratingColor: rearClick <= 8 ? "text-emerald-400" : rearClick <= 13 ? "text-blue-400" : "text-amber-400",
+        text: exitText,
+      });
+
+      // ── 7. COMBINED ASSESSMENT ──
+      let combinedText = `Your complete setup: Öhlins DT at click ${frontClick} front / ${rearClick} rear, `;
+      combinedText += `with alignment of ${fc}° / ${ft}° / ${fca}° front (camber/toe/caster) and ${rc}° / +${rt.toFixed(2)}° rear (camber/toe). `;
+
+      const camberSplit = Math.abs(fc) - Math.abs(rc);
+      const alignmentRotation = camberSplit + (Math.abs(ft) * 10);
+      const damperRotation = (rearStiffness - frontStiffness) / 3;
+
+      if ((alignmentRotation > 0 && damperRotation > 0) || (alignmentRotation < -0.5 && damperRotation < -0.5)) {
+        combinedText += `Your alignment and dampers are working in the same direction — both promote ${alignmentRotation > 0 ? "rotation/oversteer" : "stability/understeer"}. `;
+        if (alignmentRotation > 0 && damperRotation > 0) {
+          combinedText += `The camber split and toe-out want the car to rotate, and the stiffer rear damping amplifies that by keeping the rear light in transitions. The car will feel agile and willing to change direction, but the rear needs careful management under trail braking and quick transitions. This is a fast setup in experienced hands. `;
+        } else {
+          combinedText += `The alignment favors stability and the stiffer front damping reinforces that. The car will feel planted and safe, but may push in tighter corners — you'll need deliberate trail braking to get rotation. Consider softening the front 1–2 clicks or adding toe-out if the car feels too planted. `;
+        }
+      } else if (Math.abs(alignmentRotation) > 0.5 && Math.abs(damperRotation) > 0.5 &&
+                 ((alignmentRotation > 0 && damperRotation < 0) || (alignmentRotation < 0 && damperRotation > 0))) {
+        combinedText += `Your alignment and dampers are working against each other. `;
+        if (alignmentRotation > 0) {
+          combinedText += `The alignment promotes rotation (more front camber, toe-out) but the stiffer front damping resists it by limiting front weight transfer in transients. The car may feel stable on initial input but snap into rotation once the weight settles — a disconnect between the transient and steady-state behavior. For a more consistent feel, consider either softening the front 1–2 clicks (let the alignment's rotation come through immediately) or reducing front camber/toe-out (match the damper's stability bias). `;
+        } else {
+          combinedText += `The dampers promote rotation (stiffer rear) while the alignment promotes stability (conservative front camber/toe). The car rotates freely in transients but settles into understeer mid-corner. This rewards aggressive, fast inputs but can feel inconsistent — the car changes character between corner phases. `;
+        }
+      } else {
+        combinedText += `Your alignment and dampers are reasonably harmonized — neither system is fighting the other. The car should feel predictable through all phases of a corner, with consistent behavior from entry through mid-corner to exit. This coherence makes the car easier to drive near the limit and makes setup changes more readable. `;
+      }
+
+      if (track === "vir_full") {
+        combinedText += `For VIR Full Course: the elevation changes through the Climbing Esses rapidly load and unload the suspension — your damping level directly affects how quickly the car settles between these inputs. The long braking zones (Turn 1, Oak Tree) reward firm front damping for a stable platform. The high-speed sweepers need damping that holds the car flat in sustained lateral loading without getting upset by surface ripples.`;
+      } else if (track === "vir_north") {
+        combinedText += `For VIR North: the tighter layout means more frequent weight transfers per lap. Slightly softer damping helps the car comply with the constant direction changes. You can get away with less overall stiffness here since the speeds are lower and sustained loads are shorter.`;
+      } else if (track === "vir_south") {
+        combinedText += `For VIR South: the flowing, faster sections need damping that keeps the car composed at speed. Sustained lateral loads through the sweepers benefit from firm enough damping to hold the platform flat — the car shouldn't be bouncing or floating through these corners.`;
+      }
+
+      sections.push({
+        title: "Combined Damper + Alignment Assessment",
+        icon: "combined",
+        rating: "info",
+        ratingLabel: "System-level analysis",
+        ratingColor: "text-cyan-400",
+        text: combinedText,
+      });
+
+      return sections;
+    }
+
+    // ─── DIAGNOSTIC ENGINE ──────────────────────────────────────────────────────
+    function analyzeTireTemps(temps) {
+      const { inside, middle, outside } = temps;
+      if (!inside || !middle || !outside) return null;
+      const i = parseFloat(inside), m = parseFloat(middle), o = parseFloat(outside);
+      if (isNaN(i) || isNaN(m) || isNaN(o)) return null;
+
+      const findings = [];
+      const spread = Math.abs(i - o);
+      const avgEdge = (i + o) / 2;
+      const centerDiff = m - avgEdge;
+
+      if (i - o > 15) {
+        findings.push({ type: "warning", msg: "Inside edge significantly hotter — too much negative camber or aggressive driving style. Consider reducing camber by 0.2–0.3°." });
+      } else if (i - o > 8) {
+        findings.push({ type: "info", msg: "Inside edge moderately hotter — camber is on the aggressive side. Monitor for uneven wear." });
+      } else if (o - i > 15) {
+        findings.push({ type: "warning", msg: "Outside edge significantly hotter — not enough negative camber. Tire is rolling onto the outside under load. Add 0.3–0.5° more negative camber." });
+      } else if (o - i > 8) {
+        findings.push({ type: "info", msg: "Outside edge moderately hotter — consider adding 0.1–0.2° more negative camber." });
+      } else if (spread < 8) {
+        findings.push({ type: "success", msg: "Good camber: even temperature spread across the tread (inside-to-outside within 8°F)." });
+      }
+
+      if (centerDiff > 10) {
+        findings.push({ type: "warning", msg: "Center significantly hotter than edges — tire is likely over-inflated. Reduce pressure by 2–3 psi." });
+      } else if (centerDiff > 5) {
+        findings.push({ type: "info", msg: "Center slightly hotter — consider dropping 1 psi." });
+      } else if (centerDiff < -10) {
+        findings.push({ type: "warning", msg: "Edges hotter than center — tire is likely under-inflated. Add 2–3 psi." });
+      } else if (centerDiff < -5) {
+        findings.push({ type: "info", msg: "Edges slightly hotter than center — consider adding 1 psi." });
+      } else {
+        findings.push({ type: "success", msg: "Good pressure: center-to-edge temperature is well balanced." });
+      }
+
+      const maxTemp = Math.max(i, m, o);
+      if (maxTemp > 220) {
+        findings.push({ type: "warning", msg: `Peak temp ${maxTemp}°F is high for NT01s. These tires prefer to stay under 210°F for optimal grip. Consider cooling laps or pressure adjustments.` });
+      } else if (maxTemp > 200) {
+        findings.push({ type: "info", msg: `Peak temp ${maxTemp}°F — NT01s are in their working range but approaching the upper limit.` });
+      } else if (maxTemp > 160) {
+        findings.push({ type: "success", msg: `Peak temp ${maxTemp}°F — NT01s are in a good working range.` });
+      } else if (maxTemp > 0) {
+        findings.push({ type: "info", msg: `Peak temp ${maxTemp}°F — tires may not be fully up to temperature. Push harder or check pressures.` });
+      }
+
+      return findings;
+    }
+
+    function generateRecommendations(current, track, drivingStyle) {
+      const profile = TRACK_PROFILES[track];
+      const recs = [];
+
+      let target;
+      if (drivingStyle === "aggressive") {
+        target = ALIGNMENT_BASELINES.aggressive;
+      } else if (drivingStyle === "conservative") {
+        target = ALIGNMENT_BASELINES.conservative;
+      } else {
+        target = ALIGNMENT_BASELINES.moderate;
+      }
+
+      let frontCamberAdj = 0, frontToeAdj = 0, rearToeAdj = 0;
+      if (profile?.camberBias === "aggressive_front") {
+        frontCamberAdj = -0.2;
+      }
+      if (profile?.toeBias === "rotation") {
+        frontToeAdj = -0.02;
+        rearToeAdj = -0.02;
+      } else if (profile?.toeBias === "stability") {
+        rearToeAdj = 0.02;
+      }
+
+      const adjusted = {
+        front: {
+          camber: +(target.front.camber + frontCamberAdj).toFixed(1),
+          toe: +(target.front.toe + frontToeAdj).toFixed(2),
+          caster: target.front.caster,
+        },
+        rear: {
+          camber: target.rear.camber,
+          toe: +(target.rear.toe + rearToeAdj).toFixed(2),
+        },
+      };
+
+      const fc = parseFloat(current.front.camber);
+      const ft = parseFloat(current.front.toe);
+      const fca = parseFloat(current.front.caster);
+      const rc = parseFloat(current.rear.camber);
+      const rt = parseFloat(current.rear.toe);
+
+      if (!isNaN(fc)) {
+        const diff = fc - adjusted.front.camber;
+        if (Math.abs(diff) > 0.3) {
+          recs.push({
+            param: "Front Camber",
+            current: `${fc}°`,
+            recommended: `${adjusted.front.camber}°`,
+            action: diff > 0 ? `Add ${Math.abs(diff).toFixed(1)}° more negative camber` : `Reduce negative camber by ${Math.abs(diff).toFixed(1)}°`,
+            priority: Math.abs(diff) > 0.6 ? "high" : "medium",
+          });
+        }
+      }
+
+      if (!isNaN(ft)) {
+        const diff = ft - adjusted.front.toe;
+        if (Math.abs(diff) > 0.03) {
+          recs.push({
+            param: "Front Toe",
+            current: `${ft}°`,
+            recommended: `${adjusted.front.toe}°`,
+            action: diff > 0 ? `Add ${Math.abs(diff).toFixed(2)}° more toe-out` : `Reduce toe-out by ${Math.abs(diff).toFixed(2)}°`,
+            priority: Math.abs(diff) > 0.06 ? "high" : "medium",
+          });
+        }
+      }
+
+      if (!isNaN(fca)) {
+        const diff = fca - adjusted.front.caster;
+        if (Math.abs(diff) > 0.4) {
+          recs.push({
+            param: "Front Caster",
+            current: `${fca}°`,
+            recommended: `${adjusted.front.caster}°`,
+            action: diff < 0 ? `Increase caster by ${Math.abs(diff).toFixed(1)}°` : `Reduce caster by ${Math.abs(diff).toFixed(1)}°`,
+            priority: Math.abs(diff) > 0.8 ? "high" : "medium",
+          });
+        }
+      }
+
+      if (!isNaN(rc)) {
+        const diff = rc - adjusted.rear.camber;
+        if (Math.abs(diff) > 0.3) {
+          recs.push({
+            param: "Rear Camber",
+            current: `${rc}°`,
+            recommended: `${adjusted.rear.camber}°`,
+            action: diff > 0 ? `Add ${Math.abs(diff).toFixed(1)}° more negative camber` : `Reduce negative camber by ${Math.abs(diff).toFixed(1)}°`,
+            priority: Math.abs(diff) > 0.6 ? "high" : "medium",
+          });
+        }
+      }
+
+      if (!isNaN(rt)) {
+        const diff = rt - adjusted.rear.toe;
+        if (Math.abs(diff) > 0.03) {
+          recs.push({
+            param: "Rear Toe",
+            current: `${rt}°`,
+            recommended: `${adjusted.rear.toe}°`,
+            action: diff > 0 ? `Reduce toe-in by ${Math.abs(diff).toFixed(2)}°` : `Add ${Math.abs(diff).toFixed(2)}° more toe-in`,
+            priority: Math.abs(diff) > 0.06 ? "high" : "medium",
+          });
+        }
+      }
+
+      if (recs.length === 0) {
+        recs.push({
+          param: "Overall",
+          current: "—",
+          recommended: "—",
+          action: "Your current alignment is within the recommended window. Fine-tune based on tire temps and driver feedback.",
+          priority: "low",
+        });
+      }
+
+      return { target: adjusted, recommendations: recs, trackNotes: profile?.notes };
+    }
+
+    // ─── HANDLING ANALYSIS ENGINE ────────────────────────────────────────────────
+    function analyzeHandling(front, rear, track) {
+      const fc = parseFloat(front.camber) || 0;
+      const ft = parseFloat(front.toe) || 0;
+      const fca = parseFloat(front.caster) || 0;
+      const rc = parseFloat(rear.camber) || 0;
+      const rt = parseFloat(rear.toe) || 0;
+
+      const profile = TRACK_PROFILES[track];
+      const sections = [];
+
+      // ── 1. OVERALL BALANCE ──
+      const camberSplit = Math.abs(fc) - Math.abs(rc);
+      const toeBias = ft + rt;
+      let balanceRating, balanceText;
+
+      if (camberSplit > 1.5) {
+        balanceRating = "front-biased";
+        balanceText = `With ${Math.abs(camberSplit).toFixed(1)}° more front camber than rear, the car is set up to prioritize front grip. This promotes neutral-to-oversteer behavior on corner entry — the front end will bite hard while the rear is relatively free. On the E92 M3 with your stiff 180 N/mm rear springs, this can make the rear feel lively, especially on trailing throttle through sweepers. Good for drivers who like to rotate the car on entry, but can feel edgy in fast direction changes.`;
+      } else if (camberSplit > 0.8) {
+        balanceRating = "slightly-front";
+        balanceText = `The front-to-rear camber split of ${Math.abs(camberSplit).toFixed(1)}° gives a mild front bias. The car should feel responsive on turn-in without making the rear nervous. This is a well-balanced setup for an upper-intermediate driver — it gives you rotation when you ask for it through trail braking, but the rear won't snap unexpectedly. With your Öhlins DT and the stiffer rear spring rate, this split helps counter the E92's natural tendency toward understeer at the limit.`;
+      } else if (camberSplit > 0.3) {
+        balanceRating = "neutral";
+        balanceText = `A near-equal camber split (${Math.abs(camberSplit).toFixed(1)}° difference) creates a mechanically neutral balance. Both axles will approach their grip limits at roughly the same rate. The E92's weight distribution (~52/48 front/rear) and your stiffer rear springs mean this algebraically neutral setup will actually feel slightly tail-happy under hard braking and trail-brake entry. Most drivers find this range predictable and confidence-inspiring.`;
+      } else {
+        balanceRating = "rear-biased";
+        balanceText = `With nearly equal or more rear camber than front (${Math.abs(camberSplit).toFixed(1)}° split), you're biasing grip toward the rear. The car will tend toward understeer at the limit — the front will wash out before the rear lets go. This is safe and predictable, but you may find yourself fighting push in tighter corners. Consider adding front camber if you feel the car won't rotate without excessive steering input.`;
+      }
+
+      sections.push({
+        title: "Overall Balance",
+        icon: "balance",
+        rating: balanceRating,
+        ratingLabel: balanceRating === "front-biased" ? "Front-biased (Oversteer tendency)" :
+                     balanceRating === "slightly-front" ? "Slightly front-biased (Neutral–Oversteer)" :
+                     balanceRating === "neutral" ? "Mechanically neutral" :
+                     "Rear-biased (Understeer tendency)",
+        ratingColor: balanceRating === "neutral" || balanceRating === "slightly-front" ? "text-emerald-400" :
+                     balanceRating === "front-biased" ? "text-amber-400" : "text-amber-400",
+        text: balanceText,
+      });
+
+      // ── 2. TURN-IN RESPONSE ──
+      let turnInRating, turnInText;
+      const dynamicCamberGain = fca * 0.35;
+
+      if (ft < -0.08) {
+        turnInRating = "aggressive";
+        turnInText = `Front toe-out of ${Math.abs(ft).toFixed(2)}° is aggressive. The inside front tire is already angled into the corner before you turn the wheel, giving immediate steering response and a very sharp initial turn-in. The tradeoff: the car can feel darty on the straight and the steering will be less stable under hard braking in a straight line. Combined with ${fca}° of caster (generating roughly ${dynamicCamberGain.toFixed(1)}° of dynamic camber gain at full lock), the front end will load up quickly — great for tight hairpins but potentially nervous in high-speed sweepers.`;
+      } else if (ft < -0.03) {
+        turnInRating = "responsive";
+        turnInText = `Front toe-out of ${Math.abs(ft).toFixed(2)}° gives a crisp, responsive turn-in without being twitchy. This is the sweet spot for most track setups on the E92 — you'll get good initial bite when you point the car into a corner, and the steering will still feel composed at speed. With ${fca}° of caster providing about ${dynamicCamberGain.toFixed(1)}° of dynamic camber gain under steering load, the front end will progressively build grip through the steering arc. At VIR, this helps especially through the decreasing-radius sections where you need to add lock progressively.`;
+      } else if (ft < 0.02) {
+        turnInRating = "neutral";
+        turnInText = `Front toe near zero (${ft >= 0 ? "+" : ""}${ft.toFixed(2)}°) gives a very neutral initial turn-in — no strong tendency either way. The car will turn in predictably but won't feel as eager as a toe-out setup. You'll rely more on trail braking and weight transfer to initiate rotation. With ${fca}° of caster, you still get decent dynamic camber gain (about ${dynamicCamberGain.toFixed(1)}°) once you're in the corner, but the initial response will feel more relaxed. This suits a smooth driving style.`;
+      } else {
+        turnInRating = "stable";
+        turnInText = `Front toe-in of +${ft.toFixed(2)}° creates very stable, straight-ahead tracking but significantly dulls turn-in response. The car will resist the initial steering input — you'll need to use more trail braking or carry more entry speed to get the car rotated. This is unusual for a dedicated track setup unless you're prioritizing high-speed stability above all else. Consider adding some toe-out if you're fighting the car to turn in.`;
+      }
+
+      sections.push({
+        title: "Turn-In Response",
+        icon: "turnin",
+        rating: turnInRating,
+        ratingLabel: turnInRating === "aggressive" ? "Very sharp (may feel darty)" :
+                     turnInRating === "responsive" ? "Crisp and responsive" :
+                     turnInRating === "neutral" ? "Neutral / relaxed" :
+                     "Dulled (high straight-line stability)",
+        ratingColor: turnInRating === "responsive" ? "text-emerald-400" :
+                     turnInRating === "aggressive" ? "text-amber-400" :
+                     turnInRating === "neutral" ? "text-blue-400" : "text-red-400",
+        text: turnInText,
+      });
+
+      // ── 3. MID-CORNER GRIP ──
+      let midCornerText;
+      const totalFrontGrip = Math.abs(fc) + dynamicCamberGain;
+
+      if (Math.abs(fc) >= 3.4) {
+        midCornerText = `With ${Math.abs(fc).toFixed(1)}° of static front camber plus approximately ${dynamicCamberGain.toFixed(1)}° of dynamic gain from ${fca}° caster, your effective mid-corner front camber is in the ${totalFrontGrip.toFixed(1)}° range at moderate steering angles. For NT01s on 275/35/18, this is solidly in the optimal window — the contact patch stays well-loaded even under heavy lateral forces. You should feel strong, consistent front grip through the apex with minimal push. The rear at ${Math.abs(rc).toFixed(1)}° is well-matched; it will maintain traction without being excessively planted, allowing natural rotation on throttle application at corner exit.`;
+      } else if (Math.abs(fc) >= 3.0) {
+        midCornerText = `Static front camber of ${Math.abs(fc).toFixed(1)}° combined with ${dynamicCamberGain.toFixed(1)}° dynamic gain gives a total effective camber around ${totalFrontGrip.toFixed(1)}° in mid-corner. This is a good working range for the NT01s — the tire will stay well within its optimal slip angle range through sustained corners. The rear at ${Math.abs(rc).toFixed(1)}° provides a proportional amount of mechanical grip. At VIR, this balance means the car should track cleanly through the sweeping sections and hold a consistent line through the apex without requiring constant steering corrections.`;
+      } else {
+        midCornerText = `Front camber of ${Math.abs(fc).toFixed(1)}° is on the conservative side for aggressive track use. With ${dynamicCamberGain.toFixed(1)}° of dynamic gain, total effective camber is around ${totalFrontGrip.toFixed(1)}°. For NT01s, you may notice the front washing out slightly in sustained high-speed corners where lateral loads are highest — the outside front will be working the outer edge of the tread harder than ideal. If you're seeing higher outer-edge temperatures, this confirms the front wants more camber. The ${Math.abs(rc).toFixed(1)}° rear camber is reasonable but the front-to-rear balance will bias toward understeer at the limit.`;
+      }
+
+      sections.push({
+        title: "Mid-Corner Grip",
+        icon: "grip",
+        rating: Math.abs(fc) >= 3.4 ? "strong" : Math.abs(fc) >= 3.0 ? "good" : "moderate",
+        ratingLabel: Math.abs(fc) >= 3.4 ? "Strong front bite" : Math.abs(fc) >= 3.0 ? "Good / well-balanced" : "Moderate — may push at limit",
+        ratingColor: Math.abs(fc) >= 3.4 ? "text-emerald-400" : Math.abs(fc) >= 3.0 ? "text-emerald-400" : "text-amber-400",
+        text: midCornerText,
+      });
+
+      // ── 4. BRAKING STABILITY ──
+      let brakingText;
+
+      if (rt >= 0.12 && fca >= 6.5) {
+        brakingText = `Rear toe-in of +${rt.toFixed(2)}° per side provides solid rear axle stability under heavy braking. Combined with ${fca}° of front caster (which adds a self-centering effect to the steering and helps the front track straight under braking load), the car should feel planted and predictable in the big braking zones. With your Alcon CR6420 BBK up front providing more front brake bias, the car will pitch forward aggressively — the rear toe-in prevents the back end from stepping out during this weight transfer. Trail braking into corners should feel controllable: you can use the brake to load the front and rotate the car progressively without the rear snapping around.`;
+      } else if (rt >= 0.08) {
+        brakingText = `Rear toe-in of +${rt.toFixed(2)}° per side is adequate for braking stability. The rear won't step out unexpectedly under hard braking, but you have less margin than a higher toe-in setting would provide. With ${fca}° of caster, the self-centering effect is ${fca >= 6.5 ? "good" : "moderate"} — the car will generally track straight under braking but may need small corrections in bumpy braking zones. At VIR's heavy braking into Turn 1 (from 140+ mph), you might feel a slight rear-end wiggle if you're aggressive with trail braking. If you notice this, adding 0.02–0.03° more rear toe-in per side would help.`;
+      } else {
+        brakingText = `Rear toe-in of only +${rt.toFixed(2)}° per side is low for a track setup with your spring rates. Under heavy braking, the rear axle may feel unsettled — the individual rear wheels don't have enough convergence to self-stabilize when the rear unloads. Combined with 180 N/mm rear springs (which are quite stiff and don't allow much compliance), the rear can step sideways under hard braking, especially on bumpy surfaces. This is particularly concerning at VIR in the braking zone for Turn 1 and the downhill approach to Oak Tree. Consider increasing rear toe-in to at least +0.10° per side for safety margin.`;
+      }
+
+      sections.push({
+        title: "Braking Stability",
+        icon: "braking",
+        rating: rt >= 0.12 ? "stable" : rt >= 0.08 ? "adequate" : "marginal",
+        ratingLabel: rt >= 0.12 ? "Stable and predictable" : rt >= 0.08 ? "Adequate — watch trail braking" : "Marginal — rear may step out",
+        ratingColor: rt >= 0.12 ? "text-emerald-400" : rt >= 0.08 ? "text-blue-400" : "text-red-400",
+        text: brakingText,
+      });
+
+      // ── 5. TRACTION / POWER-DOWN ──
+      let tractionText;
+
+      if (Math.abs(rc) > 2.5) {
+        tractionText = `Rear camber of ${rc.toFixed(1)}° is on the aggressive side for power-down traction. Under hard acceleration out of slow corners, the rear weight transfer plants the rear axle, but this much camber means the contact patch isn't fully flat on the road surface — you're giving up some longitudinal traction for lateral grip. With the S65's 414 hp going through the DCT, you may notice slight wheelspin on corner exit in 2nd gear, especially on cooler track surfaces. The +${rt.toFixed(2)}° rear toe-in does help stabilize the rear under power, keeping both tires working in the same direction. Net effect: strong mid-corner rear grip, but slightly compromised straight-line traction out of slow corners.`;
+      } else if (Math.abs(rc) >= 2.0) {
+        tractionText = `Rear camber of ${rc.toFixed(1)}° is a solid compromise between cornering grip and power-down traction. Under acceleration, the rear contact patch stays well-engaged with the surface while still maintaining enough negative camber to keep the tire working in faster corners. The DCT's smooth power delivery helps here — there's no clutch-dump shock to break traction. With rear toe-in at +${rt.toFixed(2)}°, the rear axle is well-controlled under power. You should be able to get on the throttle confidently at apex and power through corner exit without excessive wheel spin on the NT01s.`;
+      } else {
+        tractionText = `Rear camber of ${rc.toFixed(1)}° prioritizes traction under acceleration — the contact patch sits relatively flat on the surface during straight-line power-down. You'll get strong exit traction out of slow corners, which is useful at VIR exiting the hairpin and the tight left before the front straight. However, this conservative rear camber means the rear tires may run out of lateral grip before the fronts in sustained high-speed corners, creating understeer at the limit. The NT01s are forgiving tires, but they still need adequate camber to work the full tread width under lateral load. Consider whether you're prioritizing exit speed over mid-corner balance.`;
+      }
+
+      sections.push({
+        title: "Power-Down Traction",
+        icon: "traction",
+        rating: Math.abs(rc) > 2.5 ? "grip-biased" : Math.abs(rc) >= 2.0 ? "balanced" : "traction-biased",
+        ratingLabel: Math.abs(rc) > 2.5 ? "Lateral grip prioritized over traction" : Math.abs(rc) >= 2.0 ? "Well balanced" : "Traction prioritized over lateral grip",
+        ratingColor: Math.abs(rc) >= 2.0 && Math.abs(rc) <= 2.5 ? "text-emerald-400" : "text-amber-400",
+        text: tractionText,
+      });
+
+      // ── 6. TIRE WEAR ──
+      let wearText;
+      const totalCamber = Math.abs(fc) + Math.abs(rc);
+
+      if (Math.abs(fc) >= 3.5 || Math.abs(rc) >= 2.5) {
+        wearText = `At these camber levels (${fc.toFixed(1)}° front / ${rc.toFixed(1)}° rear), you're running an aggressive setup that will show noticeable inner-edge wear on the NT01s. Expect the inside shoulder of the front tires to wear roughly 30–40% faster than the outside, and the rears about 20–30% faster on the inside. For dedicated track use this is acceptable — you're maximizing grip where it counts. A set of NT01s should still give you 4–6 track days depending on how hard you push. Rotate front-to-rear periodically if wear becomes uneven. The higher front camber will eat fronts faster, but the Alcon BBK's strong front braking also contributes to front tire wear regardless of camber.`;
+      } else if (Math.abs(fc) >= 3.0 && Math.abs(rc) >= 1.8) {
+        wearText = `Camber of ${fc.toFixed(1)}° front / ${rc.toFixed(1)}° rear is moderate for track use. Inside edge wear will be present but not excessive — figure 15–25% accelerated wear on the inner shoulders. The NT01s handle this range well and should give consistent grip throughout their life. For a dual-purpose setup (occasional street driving between events), this is about as aggressive as you'd want to go for reasonable tire life. If you're running dedicated track tires, this gives a good grip-to-longevity ratio. Monitor inner-edge wear with a tread depth gauge between sessions.`;
+      } else {
+        wearText = `Conservative camber (${fc.toFixed(1)}° front / ${rc.toFixed(1)}° rear) means tire wear will be relatively even across the tread — good for tire life, potentially leaving grip on the table. If tire wear is even but you're seeing high outer-edge temperatures on the pyrometer, you can safely add more camber without sacrificing longevity significantly. The NT01s are designed for track abuse and can handle more aggressive camber settings while still delivering good wear characteristics.`;
+      }
+
+      sections.push({
+        title: "Tire Wear Prediction",
+        icon: "wear",
+        rating: Math.abs(fc) >= 3.5 ? "aggressive" : Math.abs(fc) >= 3.0 ? "moderate" : "conservative",
+        ratingLabel: Math.abs(fc) >= 3.5 ? "Aggressive — monitor inner edges" : Math.abs(fc) >= 3.0 ? "Moderate — good grip-to-life ratio" : "Conservative — even wear, possible grip left on table",
+        ratingColor: Math.abs(fc) >= 3.0 && Math.abs(fc) < 3.5 ? "text-emerald-400" : "text-amber-400",
+        text: wearText,
+      });
+
+      // ── 7. HIGH-SPEED STABILITY ──
+      let highSpeedText;
+      const totalToeIn = ft + rt;
+
+      if (fca >= 7.0 && rt >= 0.10) {
+        highSpeedText = `High caster (${fca}°) combined with solid rear toe-in (+${rt.toFixed(2)}°) makes this a stable platform at speed. The caster provides strong self-centering in the steering, so the car will resist deflections from bumps and track irregularities at 130+ mph. The rear toe-in keeps the rear end planted and tracking straight. At VIR, this matters most on the back straight and approaching the high-speed kink before the braking zone — the car should feel composed and arrow-straight. The front toe-out of ${Math.abs(ft).toFixed(2)}° does counteract straight-line stability slightly (the fronts are fighting each other), but caster and rear toe-in more than compensate.`;
+      } else if (fca >= 6.2 && rt >= 0.08) {
+        highSpeedText = `Caster of ${fca}° and rear toe-in of +${rt.toFixed(2)}° provide reasonable high-speed stability. The car will track straight with minor corrections at speed, though it won't feel quite as planted as a higher-caster setup. The steering will have moderate self-centering force — enough to be predictable but not so much that it feels heavy. If you notice the car wandering at high speed or feeling light over crests, increasing caster and/or rear toe-in by small increments would help. The front toe setting of ${ft.toFixed(2)}° is ${ft < -0.06 ? "worth watching — aggressive toe-out at speed can cause some nervousness" : "fine and won't contribute to instability"}.`;
+      } else {
+        highSpeedText = `With ${fca}° of caster and +${rt.toFixed(2)}° rear toe-in, the car's high-speed stability is on the lower end for a track setup. Self-centering force from caster is modest, meaning the steering won't firmly return to center over bumps — you'll be making more corrections at high speed. Low rear toe-in means the rear is also less locked-in directionally. At VIR's faster sections (back straight, approach to the downhill), this could manifest as a floaty feeling or gentle wandering that requires constant attention. If you spend significant time above 120 mph, bumping caster to 6.5°+ and rear toe to +0.10° per side would meaningfully improve the car's composure.`;
+      }
+
+      sections.push({
+        title: "High-Speed Stability",
+        icon: "speed",
+        rating: fca >= 7.0 && rt >= 0.10 ? "strong" : fca >= 6.2 && rt >= 0.08 ? "adequate" : "marginal",
+        ratingLabel: fca >= 7.0 && rt >= 0.10 ? "Composed and planted" : fca >= 6.2 && rt >= 0.08 ? "Adequate — minor corrections needed" : "Marginal — may feel floaty",
+        ratingColor: fca >= 7.0 && rt >= 0.10 ? "text-emerald-400" : fca >= 6.2 && rt >= 0.08 ? "text-blue-400" : "text-red-400",
+        text: highSpeedText,
+      });
+
+      // ── 8. VIR-SPECIFIC SUMMARY ──
+      if (track.startsWith("vir")) {
+        let virText = "";
+
+        if (track === "vir_full") {
+          virText = `For VIR Full Course at an upper-intermediate pace: `;
+          if (balanceRating === "slightly-front" || balanceRating === "neutral") {
+            virText += `Your balance is well-suited to the circuit's mix of high-speed sweepers and technical sections. `;
+          } else if (balanceRating === "front-biased") {
+            virText += `The front-heavy camber bias may make the car feel nervous through the high-speed esses — consider a slight reduction in front camber or adding rear camber if the rear feels loose at speed. `;
+          } else {
+            virText += `The rear-heavy bias may cause push in the tighter sections (the hairpin, the chicane). You might need more trail braking or more front camber to get the car rotated. `;
+          }
+
+          if (rt >= 0.10 && fca >= 6.5) {
+            virText += `The Oak Tree and downhill braking zones should feel well-controlled with your current rear toe-in and caster settings. `;
+          } else {
+            virText += `Watch the Oak Tree braking zone carefully — your rear toe-in and/or caster could be higher for better stability during the heavy downhill braking. `;
+          }
+
+          virText += `Overall, this setup should let you work through the corners progressively. Focus on smooth inputs and use tire temps after each session to fine-tune — the data will tell you more than any calculator.`;
+        } else if (track === "vir_north") {
+          virText = `VIR North rewards rotation and strong front grip through its tighter corners. ${Math.abs(fc) >= 3.2 ? "Your front camber is in a good range for the tighter layout." : "You might want a bit more front camber for the tighter North Course sections."} ${ft <= -0.05 ? "The front toe-out will help with the quick direction changes." : "Consider adding a touch more toe-out for quicker turn-in on the tighter course."} High-speed stability matters less here than on the full course, so you can be more aggressive with rotation-promoting settings.`;
+        } else {
+          virText = `VIR South's flowing nature means the car spends more time at speed in sustained corners. ${balanceRating === "neutral" || balanceRating === "slightly-front" ? "Your balance is appropriate for the sweeping sections." : "You may want to bring the balance closer to neutral for the sustained high-speed corners."} Rear stability is important here — make sure your rear toe-in is adequate for the faster sections.`;
+        }
+
+        sections.push({
+          title: `${TRACK_PROFILES[track]?.name} Summary`,
+          icon: "track",
+          rating: "info",
+          ratingLabel: "Track-specific analysis",
+          ratingColor: "text-cyan-400",
+          text: virText,
+        });
+      }
+
+      return sections;
+    }
+
+    // ─── HANDLING ANALYSIS COMPONENT ────────────────────────────────────────────
+    function HandlingAnalysis({ sections }) {
+      const [expanded, setExpanded] = useState({});
+
+      const toggle = (i) => setExpanded(prev => ({ ...prev, [i]: !prev[i] }));
+
+      const icons = {
+        balance: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 3v18M3 12h18M5 5l14 14M19 5L5 19" strokeLinecap="round"/>
+          </svg>
+        ),
+        turnin: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M5 19V5h14" strokeLinecap="round" strokeLinejoin="round"/>
+            <path d="M5 19C5 12 12 5 19 5" strokeLinecap="round"/>
+          </svg>
+        ),
+        grip: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/>
+          </svg>
+        ),
+        braking: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="9"/><rect x="8" y="8" width="8" height="8" rx="1"/>
+          </svg>
+        ),
+        traction: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 19V5M12 5l-4 4M12 5l4 4" strokeLinecap="round" strokeLinejoin="round"/>
+            <path d="M5 19h14" strokeLinecap="round"/>
+          </svg>
+        ),
+        wear: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" strokeLinecap="round"/>
+          </svg>
+        ),
+        speed: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        ),
+        track: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M3 12c0-4.97 4.03-9 9-9s9 4.03 9 9-4.03 9-9 9" strokeLinecap="round"/>
+            <path d="M12 8v4l3 3" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        ),
+        compression: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        ),
+        rebound: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 20V4M8 8l4-4 4 4" strokeLinecap="round" strokeLinejoin="round"/>
+            <path d="M4 16h16" strokeLinecap="round" strokeDasharray="3,3"/>
+          </svg>
+        ),
+        curb: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M2 18h20M4 18v-4l4-2 4 2 4-2 4 2v4" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        ),
+        combined: (
+          <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        ),
+      };
+
+      return (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 mb-3">
+            <div className="w-1 h-5 bg-cyan-500 rounded-full"></div>
+            <h3 className="text-sm font-bold text-white uppercase tracking-wider">Handling Analysis</h3>
+          </div>
+          <p className="text-xs text-gray-500 mb-3">
+            Tap any section to expand. Analysis is based on your current alignment values, your car's configuration, and the selected track.
+          </p>
+          {sections.map((s, i) => (
+            <div key={i}
+              className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden transition-all"
+            >
+              <button
+                onClick={() => toggle(i)}
+                className="w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-gray-800/50 transition-colors"
+              >
+                <span className="text-gray-500 flex-shrink-0">{icons[s.icon] || icons.grip}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-white">{s.title}</span>
+                    <span className={`text-xs font-medium ${s.ratingColor} flex-shrink-0`}>{s.ratingLabel}</span>
+                  </div>
+                </div>
+                <svg className={`w-4 h-4 text-gray-600 flex-shrink-0 transition-transform ${expanded[i] ? "rotate-180" : ""}`}
+                  viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </button>
+              {expanded[i] && (
+                <div className="px-4 pb-4 pt-0">
+                  <div className="border-t border-gray-800 pt-3">
+                    <p className="text-sm text-gray-300 leading-relaxed">{s.text}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    // ─── COMPONENTS ─────────────────────────────────────────────────────────────
+
+    function AlignmentVisual({ front, rear }) {
+      const fc = parseFloat(front.camber) || 0;
+      const rc = parseFloat(rear.camber) || 0;
+      const ft = parseFloat(front.toe) || 0;
+      const rt = parseFloat(rear.toe) || 0;
+
+      const toeScale = 200;
+
+      return (
+        <svg viewBox="0 0 340 440" className="w-full max-w-xs mx-auto">
+          <rect x="0" y="0" width="340" height="440" fill="#111827" rx="12" />
+          <text x="170" y="28" fill="#9CA3AF" fontSize="11" textAnchor="middle" fontFamily="monospace">TOP-DOWN VIEW</text>
+
+          {/* Car body */}
+          <rect x="110" y="50" width="120" height="340" rx="16" fill="none" stroke="#374151" strokeWidth="2" />
+          <rect x="125" y="70" width="90" height="60" rx="6" fill="#1F2937" stroke="#4B5563" strokeWidth="1" />
+          <rect x="125" y="280" width="90" height="80" rx="6" fill="#1F2937" stroke="#4B5563" strokeWidth="1" />
+
+          {/* Front left wheel */}
+          <g transform={`translate(80, 90)`}>
+            <rect x="-18" y="-32" width="36" height="64" rx="5"
+              fill="#1E40AF" fillOpacity="0.4" stroke="#3B82F6" strokeWidth="2"
+              transform={`rotate(${(ft * toeScale).toFixed(1)})`} />
+            <text x="0" y="52" fill="#60A5FA" fontSize="9" textAnchor="middle" fontFamily="monospace">
+              {fc ? `${fc}°` : "—"}
+            </text>
+          </g>
+
+          {/* Front right wheel */}
+          <g transform={`translate(260, 90)`}>
+            <rect x="-18" y="-32" width="36" height="64" rx="5"
+              fill="#1E40AF" fillOpacity="0.4" stroke="#3B82F6" strokeWidth="2"
+              transform={`rotate(${(-ft * toeScale).toFixed(1)})`} />
+            <text x="0" y="52" fill="#60A5FA" fontSize="9" textAnchor="middle" fontFamily="monospace">
+              {fc ? `${fc}°` : "—"}
+            </text>
+          </g>
+
+          {/* Rear left wheel */}
+          <g transform={`translate(80, 330)`}>
+            <rect x="-18" y="-32" width="36" height="64" rx="5"
+              fill="#7C3AED" fillOpacity="0.4" stroke="#8B5CF6" strokeWidth="2"
+              transform={`rotate(${(-rt * toeScale).toFixed(1)})`} />
+            <text x="0" y="52" fill="#A78BFA" fontSize="9" textAnchor="middle" fontFamily="monospace">
+              {rc ? `${rc}°` : "—"}
+            </text>
+          </g>
+
+          {/* Rear right wheel */}
+          <g transform={`translate(260, 330)`}>
+            <rect x="-18" y="-32" width="36" height="64" rx="5"
+              fill="#7C3AED" fillOpacity="0.4" stroke="#8B5CF6" strokeWidth="2"
+              transform={`rotate(${(rt * toeScale).toFixed(1)})`} />
+            <text x="0" y="52" fill="#A78BFA" fontSize="9" textAnchor="middle" fontFamily="monospace">
+              {rc ? `${rc}°` : "—"}
+            </text>
+          </g>
+
+          {/* Direction arrow */}
+          <polygon points="170,42 164,54 176,54" fill="#4B5563" />
+
+          {/* Labels */}
+          <text x="170" y="108" fill="#6B7280" fontSize="9" textAnchor="middle" fontFamily="monospace">FRONT</text>
+          <text x="170" y="348" fill="#6B7280" fontSize="9" textAnchor="middle" fontFamily="monospace">REAR</text>
+
+          {/* Toe visualization lines */}
+          {ft !== 0 && (
+            <>
+              <line x1="80" y1="58" x2={80 + ft * toeScale * 3} y2="42" stroke="#3B82F6" strokeWidth="1" strokeDasharray="3,3" opacity="0.6" />
+              <line x1="260" y1="58" x2={260 - ft * toeScale * 3} y2="42" stroke="#3B82F6" strokeWidth="1" strokeDasharray="3,3" opacity="0.6" />
+            </>
+          )}
+
+          <text x="170" y="430" fill="#4B5563" fontSize="8" textAnchor="middle" fontFamily="monospace">CAMBER SHOWN AS VALUES • TOE EXAGGERATED FOR VISIBILITY</text>
+        </svg>
+      );
+    }
+
+    function ParamSlider({ label, value, onChange, min, max, step, unit, color }) {
+      const pct = ((parseFloat(value) - min) / (max - min)) * 100;
+      return (
+        <div className="mb-3">
+          <div className="flex justify-between items-baseline mb-1">
+            <span className="text-xs font-medium text-gray-400 uppercase tracking-wider">{label}</span>
+            <span className={`text-sm font-mono font-bold ${color}`}>{value}{unit}</span>
+          </div>
+          <input
+            type="range" min={min} max={max} step={step} value={value}
+            onChange={e => onChange(parseFloat(e.target.value))}
+            className="w-full h-1.5 rounded-lg appearance-none cursor-pointer"
+            style={{
+              background: `linear-gradient(to right, ${color === "text-blue-400" ? "#3B82F6" : color === "text-orange-400" ? "#F97316" : color === "text-red-400" ? "#EF4444" : "#8B5CF6"} ${pct}%, #374151 ${pct}%)`
+            }}
+          />
+          <div className="flex justify-between text-xs text-gray-600 mt-0.5 font-mono">
+            <span>{min}{unit}</span>
+            <span>{max}{unit}</span>
+          </div>
+        </div>
+      );
+    }
+
+    function TempInput({ label, corner, temps, setTemps }) {
+      const set = (pos, val) => {
+        setTemps(prev => ({ ...prev, [corner]: { ...prev[corner], [pos]: val } }));
+      };
+      return (
+        <div className="bg-gray-800 rounded-lg p-3 border border-gray-700">
+          <p className="text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">{label}</p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {["inside", "middle", "outside"].map(pos => (
+              <div key={pos}>
+                <label className="text-xs text-gray-500 block mb-0.5 capitalize">{pos.slice(0, 3)}</label>
+                <input
+                  type="number" placeholder="°F"
+                  value={temps[corner]?.[pos] || ""}
+                  onChange={e => set(pos, e.target.value)}
+                  className="w-full bg-gray-900 border border-gray-600 rounded px-2 py-1 text-sm text-white font-mono text-center focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    function Badge({ type, children }) {
+      const styles = {
+        success: "bg-emerald-900/50 text-emerald-300 border-emerald-700",
+        warning: "bg-amber-900/50 text-amber-300 border-amber-700",
+        info: "bg-blue-900/50 text-blue-300 border-blue-700",
+        high: "bg-red-900/50 text-red-300 border-red-700",
+        medium: "bg-amber-900/50 text-amber-300 border-amber-700",
+        low: "bg-emerald-900/50 text-emerald-300 border-emerald-700",
+      };
+      return (
+        <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${styles[type] || styles.info}`}>
+          {children}
+        </span>
+      );
+    }
+
+    // ─── MAIN APP ───────────────────────────────────────────────────────────────
+    function AlignmentTool() {
+      const [tab, setTab] = useState("setup");
+      const [track, setTrack] = useState("vir_full");
+      const [style, setStyle] = useState("moderate");
+
+      const [front, setFront] = useState({ camber: -3.3, toe: -0.06, caster: 6.8 });
+      const [rear, setRear] = useState({ camber: -2.2, toe: 0.12 });
+
+      const [temps, setTemps] = useState({ FL: {}, FR: {}, RL: {}, RR: {} });
+
+      const [dampers, setDampers] = useState({ frontClick: 10, rearClick: 10 });
+      const setDamper = useCallback((key) => (val) => {
+        setDampers(p => ({ ...p, [key]: Math.round(val) }));
+      }, []);
+      const loadDamperPreset = (presetKey) => {
+        const p = DAMPER_PRESETS[presetKey];
+        if (p) {
+          setDampers({ frontClick: p.front, rearClick: p.rear });
+        }
+      };
+
+      const setFrontVal = useCallback((key) => (val) => {
+        setFront(p => ({ ...p, [key]: +val.toFixed(key === "toe" ? 2 : 1) }));
+      }, []);
+      const setRearVal = useCallback((key) => (val) => {
+        setRear(p => ({ ...p, [key]: +val.toFixed(key === "toe" ? 2 : 1) }));
+      }, []);
+
+      const loadBaseline = (preset) => {
+        const b = ALIGNMENT_BASELINES[preset];
+        if (b) {
+          setFront({ ...b.front });
+          setRear({ ...b.rear });
+          setStyle(preset);
+        }
+      };
+
+      const analysis = useMemo(() => {
+        return generateRecommendations({ front, rear }, track, style);
+      }, [front, rear, track, style]);
+
+      const handlingAnalysis = useMemo(() => {
+        return analyzeHandling(front, rear, track);
+      }, [front, rear, track]);
+
+      const damperAnalysis = useMemo(() => {
+        return analyzeDampers(dampers, front, rear, track);
+      }, [dampers, front, rear, track]);
+
+      const tempAnalysis = useMemo(() => {
+        const results = {};
+        for (const corner of ["FL", "FR", "RL", "RR"]) {
+          const a = analyzeTireTemps(temps[corner]);
+          if (a) results[corner] = a;
+        }
+        return results;
+      }, [temps]);
+
+      const tabs = [
+        { id: "setup", label: "Alignment" },
+        { id: "dampers", label: "Dampers" },
+        { id: "tires", label: "Tire Temps" },
+        { id: "recs", label: "Recommendations" },
+        { id: "info", label: "Car Info" },
+      ];
+
+      return (
+        <div className="min-h-screen bg-gray-950 text-white">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-blue-900/40 via-gray-900 to-purple-900/40 border-b border-gray-800">
+            <div className="max-w-2xl mx-auto px-4 py-5">
+              <div className="flex items-center gap-3 mb-1">
+                <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-xs font-black">M3</div>
+                <div>
+                  <h1 className="text-lg font-bold tracking-tight">E92 M3 Alignment Tool</h1>
+                  <p className="text-xs text-gray-400">Öhlins DT / Nitto NT01 275 sq / VIR Setup</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Tab Bar */}
+          <div className="bg-gray-900 border-b border-gray-800 sticky top-0 z-10">
+            <div className="max-w-2xl mx-auto px-4 flex gap-1 overflow-x-auto hide-scrollbar">
+              {tabs.map(t => (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id)}
+                  className={`px-3 py-2.5 text-sm font-medium transition-colors border-b-2 whitespace-nowrap ${
+                    tab === t.id
+                      ? "border-blue-500 text-blue-400"
+                      : "border-transparent text-gray-500 hover:text-gray-300"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="max-w-2xl mx-auto px-4 py-5">
+
+            {/* ───── ALIGNMENT TAB ───── */}
+            {tab === "setup" && (
+              <div className="space-y-5">
+                {/* Track & Style selectors */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs text-gray-400 uppercase tracking-wider font-semibold block mb-1.5">Track</label>
+                    <select value={track} onChange={e => setTrack(e.target.value)}
+                      className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none">
+                      {Object.entries(TRACK_PROFILES).map(([k, v]) => (
+                        <option key={k} value={k}>{v.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs text-gray-400 uppercase tracking-wider font-semibold block mb-1.5">Baseline</label>
+                    <select value={style} onChange={e => loadBaseline(e.target.value)}
+                      className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none">
+                      {Object.entries(ALIGNMENT_BASELINES).map(([k, v]) => (
+                        <option key={k} value={k}>{v.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Visual */}
+                <AlignmentVisual front={front} rear={rear} />
+
+                {/* Front Controls */}
+                <div className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                  <h3 className="text-sm font-bold text-blue-400 mb-3 uppercase tracking-wider flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-blue-500"></span> Front Axle
+                  </h3>
+                  <ParamSlider label="Camber" value={front.camber} onChange={setFrontVal("camber")}
+                    min={-4.0} max={-1.5} step={0.1} unit="°" color="text-blue-400" />
+                  <ParamSlider label="Toe (per side)" value={front.toe} onChange={setFrontVal("toe")}
+                    min={-0.20} max={0.10} step={0.01} unit="°" color="text-blue-400" />
+                  <ParamSlider label="Caster" value={front.caster} onChange={setFrontVal("caster")}
+                    min={5.0} max={8.0} step={0.1} unit="°" color="text-blue-400" />
+                </div>
+
+                {/* Rear Controls */}
+                <div className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                  <h3 className="text-sm font-bold text-purple-400 mb-3 uppercase tracking-wider flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-purple-500"></span> Rear Axle
+                  </h3>
+                  <ParamSlider label="Camber" value={rear.camber} onChange={setRearVal("camber")}
+                    min={-3.5} max={-0.5} step={0.1} unit="°" color="text-purple-400" />
+                  <ParamSlider label="Toe (per side)" value={rear.toe} onChange={setRearVal("toe")}
+                    min={-0.05} max={0.25} step={0.01} unit="°" color="text-purple-400" />
+                </div>
+
+                {/* Quick reference */}
+                <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-800">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Quick Reference — Current Settings</h4>
+                  <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm font-mono">
+                    <div className="flex justify-between"><span className="text-gray-500">F Camber:</span><span className="text-blue-400">{front.camber}°</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">R Camber:</span><span className="text-purple-400">{rear.camber}°</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">F Toe:</span><span className="text-blue-400">{front.toe}°</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">R Toe:</span><span className="text-purple-400">{rear.toe > 0 ? "+" : ""}{rear.toe}°</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">F Caster:</span><span className="text-blue-400">{front.caster}°</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">Cross Camber:</span><span className="text-gray-300">{Math.abs(front.camber - rear.camber).toFixed(1)}° diff</span></div>
+                  </div>
+                </div>
+
+                {/* Handling Analysis */}
+                <HandlingAnalysis sections={handlingAnalysis} />
+              </div>
+            )}
+
+            {/* ───── DAMPERS TAB ───── */}
+            {tab === "dampers" && (
+              <div className="space-y-5">
+                {/* Preset selector */}
+                <div>
+                  <label className="text-xs text-gray-400 uppercase tracking-wider font-semibold block mb-1.5">Load Preset</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.entries(DAMPER_PRESETS).map(([k, v]) => (
+                      <button key={k} onClick={() => loadDamperPreset(k)}
+                        className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-left hover:border-orange-500/50 hover:bg-gray-800/80 transition-colors group">
+                        <p className="text-xs font-semibold text-white group-hover:text-orange-400 transition-colors">{v.label}</p>
+                        <p className="text-xs text-gray-500 mt-0.5">{v.desc}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Damper Visual — single bar per axle */}
+                <div className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                  <div className="grid grid-cols-2 gap-8">
+                    <div className="text-center">
+                      <p className="text-xs text-orange-400 font-bold uppercase tracking-wider mb-2">Front</p>
+                      <div className="relative w-10 h-36 bg-gray-800 rounded-full mx-auto overflow-hidden border border-gray-700">
+                        <div className="absolute bottom-0 w-full rounded-full transition-all"
+                          style={{ height: `${((21 - dampers.frontClick) / 20) * 100}%`, background: "linear-gradient(to top, #F97316, #FB923C)" }} />
+                      </div>
+                      <p className="text-2xl font-mono font-bold text-orange-400 mt-2">{dampers.frontClick}</p>
+                      <p className="text-xs text-gray-500">CLICKS</p>
+                    </div>
+                    <div className="text-center">
+                      <p className="text-xs text-orange-400 font-bold uppercase tracking-wider mb-2">Rear</p>
+                      <div className="relative w-10 h-36 bg-gray-800 rounded-full mx-auto overflow-hidden border border-gray-700">
+                        <div className="absolute bottom-0 w-full rounded-full transition-all"
+                          style={{ height: `${((21 - dampers.rearClick) / 20) * 100}%`, background: "linear-gradient(to top, #F97316, #FB923C)" }} />
+                      </div>
+                      <p className="text-2xl font-mono font-bold text-orange-400 mt-2">{dampers.rearClick}</p>
+                      <p className="text-xs text-gray-500">CLICKS</p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-gray-600 text-center mt-3 font-mono">TALLER BAR = MORE DAMPING FORCE • CLICK 1 = STIFFEST</p>
+                </div>
+
+                {/* Damper Controls */}
+                <div className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                  <h3 className="text-sm font-bold text-orange-400 mb-3 uppercase tracking-wider flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-orange-500"></span> Damping Adjustment
+                  </h3>
+                  <ParamSlider label="Front (both corners)" value={dampers.frontClick} onChange={setDamper("frontClick")}
+                    min={1} max={20} step={1} unit=" clicks" color="text-orange-400" />
+                  <ParamSlider label="Rear (both corners)" value={dampers.rearClick} onChange={setDamper("rearClick")}
+                    min={1} max={20} step={1} unit=" clicks" color="text-orange-400" />
+                </div>
+
+                {/* Quick Reference */}
+                <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-800">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Current Settings</h4>
+                  <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm font-mono">
+                    <div className="flex justify-between"><span className="text-gray-500">Front:</span><span className="text-orange-400">{dampers.frontClick} clicks</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">Rear:</span><span className="text-orange-400">{dampers.rearClick} clicks</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">F/R Split:</span><span className="text-gray-300">{Math.abs(dampers.rearClick - dampers.frontClick)} clicks</span></div>
+                    <div className="flex justify-between"><span className="text-gray-500">Bias:</span><span className="text-gray-300">{dampers.frontClick === dampers.rearClick ? "Even" : dampers.frontClick < dampers.rearClick ? "Front stiffer" : "Rear stiffer"}</span></div>
+                  </div>
+                </div>
+
+                {/* Cross-reference note */}
+                <div className="bg-orange-900/20 rounded-xl p-3 border border-orange-800/40">
+                  <p className="text-xs text-orange-200/70">Analysis below accounts for your current alignment settings: {front.camber}° / {front.toe}° / {front.caster}° front and {rear.camber}° / +{rear.toe}° rear. Change alignment on the Alignment tab to see how damper and geometry interact.</p>
+                </div>
+
+                {/* Damper Analysis */}
+                <HandlingAnalysis sections={damperAnalysis} />
+
+                {/* Öhlins DT Info */}
+                <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-800">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Öhlins DT Adjustment Guide</h4>
+                  <div className="space-y-2 text-sm text-gray-400">
+                    <p><span className="text-white font-medium">Single adjuster:</span> The Öhlins DT has one adjustment knob per corner that controls overall damping force — both compression and rebound are affected proportionally by the same setting. Left and right on each axle should always be set to the same click.</p>
+                    <p><span className="text-white font-medium">Click direction:</span> Click 1 = maximum damping (stiffest). Click 20 = minimum damping (softest). Always count clicks from full stiff (fully clockwise, then count back) for consistency.</p>
+                    <p><span className="text-white font-medium">With your springs:</span> The 120/180 N/mm springs handle primary load bearing. The dampers control the rate of suspension movement — think of them as controlling "how fast" rather than "how much" the suspension compresses and rebounds. Stiffer clicks make the car more responsive but less forgiving over bumps.</p>
+                    <p><span className="text-white font-medium">Adjusting at the track:</span> Change one axle at a time, 2 clicks maximum per change. Do a 3-lap session, then evaluate. Front damping changes are the most immediately noticeable (turn-in response, braking stability). Rear changes affect overall balance and traction more subtly.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ───── TIRE TEMPS TAB ───── */}
+            {tab === "tires" && (
+              <div className="space-y-5">
+                <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-800">
+                  <p className="text-sm text-gray-300">Enter tire temps (°F) taken immediately after a hot session — inside / middle / outside of the tread. The tool will diagnose camber, pressure, and overall thermal behavior for NT01s.</p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <TempInput label="Front Left" corner="FL" temps={temps} setTemps={setTemps} />
+                  <TempInput label="Front Right" corner="FR" temps={temps} setTemps={setTemps} />
+                  <TempInput label="Rear Left" corner="RL" temps={temps} setTemps={setTemps} />
+                  <TempInput label="Rear Right" corner="RR" temps={temps} setTemps={setTemps} />
+                </div>
+
+                {/* Temp analysis results */}
+                {Object.keys(tempAnalysis).length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-bold text-white uppercase tracking-wider">Diagnostics</h3>
+                    {Object.entries(tempAnalysis).map(([corner, findings]) => (
+                      <div key={corner} className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                        <h4 className="text-xs font-bold text-gray-400 uppercase mb-2">
+                          {corner === "FL" ? "Front Left" : corner === "FR" ? "Front Right" : corner === "RL" ? "Rear Left" : "Rear Right"}
+                        </h4>
+                        <div className="space-y-2">
+                          {findings.map((f, i) => (
+                            <div key={i} className="flex items-start gap-2">
+                              <Badge type={f.type}>{f.type}</Badge>
+                              <span className="text-sm text-gray-300">{f.msg}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {Object.keys(tempAnalysis).length === 0 && (
+                  <div className="text-center py-8 text-gray-600">
+                    <p className="text-sm">Enter tire temperatures to see diagnostics</p>
+                    <p className="text-xs mt-1">Use a pyrometer — three readings across the tread per tire</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ───── RECOMMENDATIONS TAB ───── */}
+            {tab === "recs" && (
+              <div className="space-y-5">
+                {/* Target spec */}
+                <div className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider mb-3">Target Spec — {TRACK_PROFILES[track]?.name}</h3>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <p className="text-xs text-blue-400 font-semibold uppercase mb-1">Front</p>
+                      <div className="space-y-0.5 text-sm font-mono">
+                        <div className="flex justify-between"><span className="text-gray-500">Camber:</span><span className="text-white">{analysis.target.front.camber}°</span></div>
+                        <div className="flex justify-between"><span className="text-gray-500">Toe:</span><span className="text-white">{analysis.target.front.toe}°</span></div>
+                        <div className="flex justify-between"><span className="text-gray-500">Caster:</span><span className="text-white">{analysis.target.front.caster}°</span></div>
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs text-purple-400 font-semibold uppercase mb-1">Rear</p>
+                      <div className="space-y-0.5 text-sm font-mono">
+                        <div className="flex justify-between"><span className="text-gray-500">Camber:</span><span className="text-white">{analysis.target.rear.camber}°</span></div>
+                        <div className="flex justify-between"><span className="text-gray-500">Toe:</span><span className="text-white">{analysis.target.rear.toe > 0 ? "+" : ""}{analysis.target.rear.toe}°</span></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Recommendations */}
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">Adjustments Needed</h3>
+                  {analysis.recommendations.map((r, i) => (
+                    <div key={i} className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-sm font-bold text-white">{r.param}</span>
+                        <Badge type={r.priority}>{r.priority} priority</Badge>
+                      </div>
+                      {r.current !== "—" && (
+                        <div className="flex gap-4 text-xs font-mono mb-2">
+                          <span className="text-gray-500">Current: <span className="text-red-400">{r.current}</span></span>
+                          <span className="text-gray-500">Target: <span className="text-emerald-400">{r.recommended}</span></span>
+                        </div>
+                      )}
+                      <p className="text-sm text-gray-300">{r.action}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Track notes */}
+                {analysis.trackNotes && (
+                  <div className="bg-blue-900/20 rounded-xl p-4 border border-blue-800/50">
+                    <h4 className="text-xs font-bold text-blue-400 uppercase tracking-wider mb-2">Track Notes — {TRACK_PROFILES[track]?.name}</h4>
+                    <p className="text-sm text-blue-200/80">{analysis.trackNotes}</p>
+                  </div>
+                )}
+
+                {/* E92 specific tips */}
+                <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-800">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">E92 M3 Alignment Tips</h4>
+                  <div className="space-y-2 text-sm text-gray-400">
+                    <p><span className="text-white font-medium">Camber plates:</span> With Öhlins DT, you have independent camber adjustment up front. The rear uses OEM eccentric bolts — max practical range is about -2.8° before needing adjustable arms.</p>
+                    <p><span className="text-white font-medium">Caster:</span> The E92 front geometry gains dynamic camber with more caster. At VIR's speeds, maximizing caster (6.5–7.5°) helps mid-corner grip significantly through the Climbing Esses.</p>
+                    <p><span className="text-white font-medium">Rear toe:</span> With 180 N/mm rear springs and NT01s, the rear needs toe-in for stability under braking into the heavy zones (Turn 1, Oak Tree). Don't go below +0.08° total per side.</p>
+                    <p><span className="text-white font-medium">Cross-weight:</span> After alignment, verify cross-weight hasn't shifted. The DCT adds asymmetric weight — target 50.2–50.5% cross.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ───── CAR INFO TAB ───── */}
+            {tab === "info" && (
+              <div className="space-y-5">
+                <div className="bg-gray-900 rounded-xl p-4 border border-gray-800">
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider mb-3">Vehicle Configuration</h3>
+                  <div className="space-y-2">
+                    {Object.entries(CAR_CONFIG).map(([key, val]) => (
+                      <div key={key} className="flex justify-between items-baseline py-1 border-b border-gray-800 last:border-0">
+                        <span className="text-xs text-gray-500 uppercase tracking-wider">{key.replace(/_/g, " ")}</span>
+                        <span className="text-sm text-gray-200 font-mono text-right">
+                          {typeof val === "object" ? `${val.front} / ${val.rear} ${val.unit}` : val}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-gray-900/50 rounded-xl p-4 border border-gray-800">
+                  <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Alignment Spec Ranges (E92 M3 Track)</h4>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-xs text-gray-500 uppercase">
+                          <th className="text-left py-1 pr-4">Param</th>
+                          <th className="text-center py-1 px-2">Min</th>
+                          <th className="text-center py-1 px-2">Max</th>
+                          <th className="text-center py-1 px-2">Step</th>
+                        </tr>
+                      </thead>
+                      <tbody className="font-mono">
+                        {["front", "rear"].map(axle =>
+                          Object.entries(SPEC_RANGES[axle]).map(([param, spec]) => (
+                            <tr key={`${axle}-${param}`} className="border-t border-gray-800">
+                              <td className={`py-1 pr-4 ${axle === "front" ? "text-blue-400" : "text-purple-400"}`}>
+                                {axle === "front" ? "F" : "R"} {param}
+                              </td>
+                              <td className="text-center text-gray-400">{spec.min}{spec.unit}</td>
+                              <td className="text-center text-gray-400">{spec.max}{spec.unit}</td>
+                              <td className="text-center text-gray-500">{spec.step}{spec.unit}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="bg-amber-900/20 rounded-xl p-4 border border-amber-800/50">
+                  <h4 className="text-xs font-bold text-amber-400 uppercase tracking-wider mb-2">Disclaimer</h4>
+                  <p className="text-sm text-amber-200/70">This tool provides guidance based on common alignment practices for the E92 M3 platform with track-oriented setups. Always verify with a qualified alignment technician. Actual settings depend on driver preference, tire condition, track conditions, and ambient temperature. Use tire temps as your primary feedback loop.</p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ─── RENDER ──────────────────────────────────────────────────────────────────
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<AlignmentTool />);
+  </script>
+</body>
+</html>
